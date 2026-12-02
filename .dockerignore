@@ -1,0 +1,11 @@
+.git
+.github
+bin
+dist
+coverage.out
+*.test
+*.out
+README.md
+DESIGN.md
+Dockerfile
+.dockerignore
