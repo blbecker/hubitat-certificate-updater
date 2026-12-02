@@ -1,5 +1,12 @@
+.env
 bin/
 dist/
 coverage.out
+coverage.txt
+coverage.html
+coverage-by-package.tsv
+coverage-total.txt
+sbom.cdx.json
+trivy-results.sarif
 *.test
 *.out
