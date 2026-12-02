@@ -25,7 +25,7 @@ ARG VERSION=dev
 
 LABEL org.opencontainers.image.title="hubitat-cert-updater" \
       org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.source="https://github.com/benjamin/hubitat-certificate-updater"
+      org.opencontainers.image.source="https://github.com/blbecker/hubitat-certificate-updater"
 
 COPY --from=build /out/hubitat-cert-updater /usr/local/bin/hubitat-cert-updater
 

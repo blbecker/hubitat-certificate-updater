@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benjamin/hubitat-certificate-updater/internal/config"
+	"github.com/blbecker/hubitat-certificate-updater/internal/config"
 )
 
 const testCertPEM = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"

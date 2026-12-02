@@ -13,11 +13,11 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"github.com/benjamin/hubitat-certificate-updater/internal/certutil"
-	"github.com/benjamin/hubitat-certificate-updater/internal/config"
-	"github.com/benjamin/hubitat-certificate-updater/internal/hubitat"
-	"github.com/benjamin/hubitat-certificate-updater/internal/runner"
-	"github.com/benjamin/hubitat-certificate-updater/internal/verify"
+	"github.com/blbecker/hubitat-certificate-updater/internal/certutil"
+	"github.com/blbecker/hubitat-certificate-updater/internal/config"
+	"github.com/blbecker/hubitat-certificate-updater/internal/hubitat"
+	"github.com/blbecker/hubitat-certificate-updater/internal/runner"
+	"github.com/blbecker/hubitat-certificate-updater/internal/verify"
 )
 
 // version is set via -ldflags "-X main.version=...".

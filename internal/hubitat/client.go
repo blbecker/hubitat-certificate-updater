@@ -22,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/benjamin/hubitat-certificate-updater/internal/certutil"
-	"github.com/benjamin/hubitat-certificate-updater/internal/config"
+	"github.com/blbecker/hubitat-certificate-updater/internal/certutil"
+	"github.com/blbecker/hubitat-certificate-updater/internal/config"
 )
 
 const (

@@ -1,4 +1,4 @@
-module github.com/benjamin/hubitat-certificate-updater
+module github.com/blbecker/hubitat-certificate-updater
 
 go 1.24
 

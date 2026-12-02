@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benjamin/hubitat-certificate-updater/internal/certutil"
-	"github.com/benjamin/hubitat-certificate-updater/internal/config"
-	"github.com/benjamin/hubitat-certificate-updater/internal/hubitat"
-	"github.com/benjamin/hubitat-certificate-updater/internal/verify"
+	"github.com/blbecker/hubitat-certificate-updater/internal/certutil"
+	"github.com/blbecker/hubitat-certificate-updater/internal/config"
+	"github.com/blbecker/hubitat-certificate-updater/internal/hubitat"
+	"github.com/blbecker/hubitat-certificate-updater/internal/verify"
 )
 
 type fakeHub struct {
