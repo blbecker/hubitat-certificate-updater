@@ -134,16 +134,135 @@ Local builds use the `Makefile` defaults and do not invoke GitVersion.
 ## Versioning and CI
 
 [GitVersion](https://gitversion.net/) derives the semantic version from git
-history using `GitVersion.yml` (`TrunkBased/preview1`). CI has two jobs:
+history using `GitVersion.yml` (`TrunkBased/preview1`). CI has three jobs:
 
 - `build` runs for pull requests and pushes to `main`. It checks formatting,
-  runs vet and tests, computes the GitVersion `semVer`, builds a version-stamped
-  static binary and container image, but never logs in or pushes. Pull requests
-  also load the image and verify that it has no shell and runs as
+  runs vet and tests with coverage, enforces the coverage gate, computes the
+  GitVersion `semVer`, builds a version-stamped static binary and container
+  image, and exports the coverage and image artifacts. It never logs in or
+  pushes. Pull requests also verify the image has no shell and runs as
   `65532:65532`.
+- `scan` runs after `build` for pull requests and pushes to `main`. It scans the
+  exact image built by `build` with Trivy, uploads SARIF to code scanning, and
+  publishes a CycloneDX SBOM artifact.
 - `publish` runs only for pushes to `main`. It rebuilds and pushes
   `ghcr.io/<owner>/<repo>` with the semver tag plus a `sha-*` tag and `latest`,
   then force-updates the major, major.minor, and semVer Git tags.
+
+### Coverage gate
+
+`build` runs:
+
+```sh
+go test -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+```
+
+Total coverage is the statement ratio across every block in the merged profile:
+`100 * covered statements / total statements`. The gate compares the exact
+integer ratio (`covered * 100 >= 80.0 * statements`); it does not compare the
+rounded percentages shown in the table. Displayed values are rounded to one
+decimal, so a raw ratio just below `80.0%` can display as `80.0%` but still
+fail. Packages with no tests contribute uncovered statements; zero-statement
+packages are omitted from both numerator and denominator. There is no
+per-package threshold. A total of exactly `80.0%` passes; anything lower fails
+the `build` check with an `::error::` annotation.
+
+The run summary includes a per-package table. The `coverage-report` artifact is
+retained for 14 days and contains `coverage.out`, `coverage.txt`,
+`coverage.html`, `coverage-by-package.tsv`, and `coverage-total.txt`.
+`coverage-total.txt` stores the raw covered and total statement counts used by
+the exact gate.
+
+To reproduce locally:
+
+```sh
+go test -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out
+go tool cover -html=coverage.out -o coverage.html
+
+covered="$(awk 'NR > 1 && $3 + 0 > 0 { covered += $2 } END { print covered + 0 }' coverage.out)"
+statements="$(awk 'NR > 1 { statements += $2 } END { print statements + 0 }' coverage.out)"
+awk -v c="${covered}" -v s="${statements}" -v m="80.0" 'BEGIN {
+  if (s + 0 <= 0) {
+    print "no statements found"
+    exit 1
+  }
+  if (c * 100 < m * s) {
+    printf "exact coverage %.2f%% (%d/%d statements) is below %.1f%%\n", 100 * c / s, c, s, m
+    exit 1
+  }
+  printf "exact coverage %.2f%% (%d/%d statements) meets %.1f%%\n", 100 * c / s, c, s, m
+}'
+```
+
+Set `m` to a value above the current total, such as `99.9`, to verify the
+failure path. The threshold logic is inline in the workflow; there is no helper
+script.
+
+### Image scan and SBOM
+
+`build` saves and uploads the loaded image as the `container-image` artifact
+(1-day retention). `scan` downloads and loads that exact artifact, so it does
+not rebuild or mutate the image.
+
+Trivy scans the image for `CRITICAL` and `HIGH` vulnerabilities, ignoring
+unfixed findings, and is report-only by default (`exit-code: "0"`). Results are
+uploaded to code scanning as SARIF with category `trivy-image` for pushes and
+same-repository pull requests. The `trivy-sarif` artifact (14 days) is uploaded
+from the scan job when available; its `if-no-files-found: warn` setting avoids
+masking the primary scan result with another failure.
+
+The second Trivy pass emits a validated CycloneDX JSON SBOM, uploaded as the
+`sbom-cyclonedx` artifact (30 days). The SARIF upload and fallback artifact run
+first; the SBOM steps then run independently with `if: ${{ !cancelled() }}`, so
+a SARIF upload failure cannot suppress the SBOM, and an SBOM failure cannot undo
+the already-completed SARIF upload. The SBOM upload uses
+`if-no-files-found: warn` so a generation or validation failure does not add a
+secondary missing-artifact error. The SBOM is not submitted to code scanning or
+GitHub dependency submission; this module is stdlib-only and GitHub already
+parses `go.mod` for its dependency graph.
+
+Code scanning requires a public repository or GitHub Advanced Security on a
+private repository. Set the repository variable
+`CODE_SCANNING_ENABLED=false` to skip the SARIF upload while keeping the
+artifact. Fork pull requests also skip the upload because their
+`GITHUB_TOKEN` is read-only, but Trivy still runs and the SARIF artifact is
+available.
+
+To make vulnerability findings a gate later, change the Trivy SARIF step's
+`exit-code` to `"1"` and use a combined upload condition that preserves the
+existing guards:
+
+```yaml
+if: ${{ !cancelled() && vars.CODE_SCANNING_ENABLED != 'false' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+```
+
+This uploads findings after a non-zero Trivy exit while still skipping code
+scanning when it is disabled or unavailable to fork pull requests.
+
+CI uses only `GITHUB_TOKEN` plus the optional `CODE_SCANNING_ENABLED`
+repository variable; no new secrets are required. Permissions are limited per
+job:
+
+| Job | `contents` | `actions` | `security-events` | `packages` |
+|---|---|---|---|---|
+| workflow default | read | — | — | — |
+| `build` | read | — | — | — |
+| `scan` | read | read | write | — |
+| `publish` | write | — | — | write |
+
+To reproduce the scan locally:
+
+```sh
+docker build --build-arg VERSION=test -t hubitat-cert-updater:test .
+trivy image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+  --format sarif --output trivy-results.sarif hubitat-cert-updater:test
+trivy image --format cyclonedx --output sbom.cdx.json hubitat-cert-updater:test
+jq -e '.version == "2.1.0"' trivy-results.sarif
+jq -e '.bomFormat == "CycloneDX"' sbom.cdx.json
+```
+
+Generated coverage and scan files are ignored by git.
 
 ## Container
 
