@@ -10,6 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  MIN_COVERAGE: "80.0"
+
 permissions:
   contents: read
 
@@ -22,6 +25,7 @@ jobs:
       semver: ${{ steps.version.outputs.semVer }}
       major: ${{ steps.version.outputs.major }}
       minor: ${{ steps.version.outputs.minor }}
+      image-tag: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,8 +51,110 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test -count=1 ./...
+      - name: Test with coverage
+        run: go test -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Build coverage report
+        run: |
+          set -euo pipefail
+          test -s coverage.out
+
+          go tool cover -func=coverage.out > coverage.txt
+          go tool cover -html=coverage.out -o coverage.html
+
+          module="$(go list -m)"
+          LC_ALL=C awk -v mod="${module}" '
+            NR > 1 {
+              file = $1
+              sub(/:.*/, "", file)
+              pkg = file
+              sub(/\/[^\/]+$/, "", pkg)
+              if (index(pkg, mod "/") == 1)
+                pkg = substr(pkg, length(mod) + 2)
+
+              stmts[pkg] += $2
+              if ($3 + 0 > 0) covered[pkg] += $2
+              total_stmts += $2
+              if ($3 + 0 > 0) total_covered += $2
+            }
+            END {
+              for (p in stmts) {
+                pct = stmts[p] > 0 ? 100 * covered[p] / stmts[p] : 0
+                printf "%s\t%d\t%d\t%.1f\n", p, stmts[p], covered[p], pct
+              }
+              pct = total_stmts > 0 ? 100 * total_covered / total_stmts : 0
+              printf "TOTAL\t%d\t%d\t%.1f\n", total_stmts, total_covered, pct
+            }
+          ' coverage.out | LC_ALL=C sort > coverage-by-package.tsv
+
+          total="$(awk -F'\t' '$1 == "TOTAL" {print $4}' coverage-by-package.tsv)"
+          total_covered="$(awk -F'\t' '$1 == "TOTAL" {print $3}' coverage-by-package.tsv)"
+          total_stmts="$(awk -F'\t' '$1 == "TOTAL" {print $2}' coverage-by-package.tsv)"
+          canonical="$(awk '/^total:/ {gsub(/%/, "", $3); print $3}' coverage.txt)"
+
+          if [ -z "${total}" ] || [ -z "${total_covered}" ] || [ "${total_stmts}" = "0" ]; then
+            echo "::error::unable to compute total coverage"
+            exit 1
+          fi
+          if [ "${total}" != "${canonical}" ]; then
+            echo "::error::coverage total mismatch (${total} vs ${canonical})"
+            exit 1
+          fi
+          printf '%s %s\n' "${total_covered}" "${total_stmts}" > coverage-total.txt
+
+          {
+            echo "## Code coverage"
+            echo
+            echo "| Package | Statements | Covered | Coverage |"
+            echo "|---|---:|---:|---:|"
+            awk -F'\t' '$1 != "TOTAL" {
+              printf "| `%s` | %d | %d | %.1f%% |\n", $1, $2, $3, $4
+            }' coverage-by-package.tsv
+            awk -F'\t' '$1 == "TOTAL" {
+              printf "| **Total** | **%d** | **%d** | **%s%%** |\n", $2, $3, $4
+            }' coverage-by-package.tsv
+            echo
+            echo "Required minimum: **${MIN_COVERAGE}%** (exact statement ratio; table values are rounded to one decimal)."
+            echo
+            echo "Artifacts: \`coverage-report\` (\`coverage.out\`, \`coverage.txt\`, \`coverage.html\`, \`coverage-by-package.tsv\`, \`coverage-total.txt\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: ${{ success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-report
+          path: |
+            coverage.out
+            coverage.txt
+            coverage.html
+            coverage-by-package.tsv
+            coverage-total.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Enforce coverage threshold
+        env:
+          MIN_COVERAGE: ${{ env.MIN_COVERAGE }}
+        run: |
+          set -euo pipefail
+          test -s coverage-total.txt
+          read -r total_covered total_stmts < coverage-total.txt
+          awk -v c="${total_covered}" -v s="${total_stmts}" -v m="${MIN_COVERAGE}" 'BEGIN {
+            if (s !~ /^[0-9]+$/ || c !~ /^[0-9]+$/ || s + 0 <= 0) {
+              print "::error::coverage counts are invalid"
+              exit 1
+            }
+            if (m !~ /^[0-9]+([.][0-9]+)?$/) {
+              print "::error::minimum coverage is not numeric"
+              exit 1
+            }
+            if (c * 100 < m * s) {
+              printf "::error::exact coverage %.2f%% (%d/%d statements) is below the required %.1f%%\n", 100 * c / s, c, s, m
+              exit 1
+            }
+            printf "Exact coverage %.2f%% (%d/%d statements) meets the required %.1f%%\n", 100 * c / s, c, s, m
+          }'
 
       - name: Install GitVersion
         uses: gittools/actions/gitversion/setup@7417b1089e2c7de93510f1901d656ddf60bb024f # v4.7.0
@@ -82,12 +188,12 @@ jobs:
         with:
           context: .
           push: false
-          load: ${{ github.event_name == 'pull_request' }}
+          load: true
           build-args: VERSION=${{ steps.version.outputs.semVer }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
 
       - name: Check image has no shell
         if: ${{ github.event_name == 'pull_request' }}
@@ -111,6 +217,98 @@ jobs:
             exit 1
           fi
           echo "non-root check: ok"
+
+      - name: Save image for scanning
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.version }}
+        run: docker save "${IMAGE}" -o "${RUNNER_TEMP}/container-image.tar"
+
+      - name: Upload image for scanning
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: container-image
+          path: ${{ runner.temp }}/container-image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  scan:
+    name: Scan image
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Download image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: container-image
+          path: ${{ runner.temp }}
+
+      - name: Load image
+        run: docker load -i "${RUNNER_TEMP}/container-image.tar"
+
+      - name: Trivy vulnerability scan (SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ghcr.io/${{ github.repository }}:${{ needs.build.outputs.image-tag }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: "0"
+          cache: "true"
+
+      - name: Upload SARIF to code scanning
+        if: ${{ vars.CODE_SCANNING_ENABLED != 'false' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-image
+
+      - name: Upload SARIF artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-sarif
+          path: trivy-results.sarif
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Generate CycloneDX SBOM
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ghcr.io/${{ github.repository }}:${{ needs.build.outputs.image-tag }}
+          format: cyclonedx
+          output: sbom.cdx.json
+          cache: "true"
+
+      - name: Validate SBOM
+        id: validate-sbom
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          jq -e '.bomFormat == "CycloneDX"' sbom.cdx.json > /dev/null
+          jq -e '(.components // []) | type == "array"' sbom.cdx.json > /dev/null
+          echo "CycloneDX components: $(jq '(.components // []) | length' sbom.cdx.json)"
+
+      - name: Upload CycloneDX SBOM
+        if: ${{ !cancelled() && steps.validate-sbom.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+          if-no-files-found: warn
+          retention-days: 30
 
   publish:
     if: ${{ github.event_name == 'push' }}
